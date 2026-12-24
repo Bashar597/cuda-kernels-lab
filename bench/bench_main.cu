@@ -6,6 +6,7 @@
 // --quick uses small sizes and 3 runs, to check that everything works.
 #include "common.cuh"
 #include "cublas_ref.h"
+#include "layernorm.h"
 #include "sgemm.h"
 #include "softmax.h"
 
@@ -88,7 +89,7 @@ void bench_sgemm(const Settings& cfg) {
   }
 }
 
-// Softmax is limited by memory, so it is scored in GB/s.
+// Softmax and LayerNorm are limited by memory, so they are scored in GB/s.
 // The headline number counts each input float read once and each output float
 // written once. Counting v1's repeated reads as useful work would reward it for
 // being wasteful. The traffic column does include repeated reads.
@@ -120,6 +121,11 @@ void bench_row_kernels(const Settings& cfg) {
       record(std::string("softmax_") + v.name, rows, cols, v.row_reads,
              median_ms(cfg, [&] { v.fn(in.get(), out.get(), rows, cols, 0); }));
     }
+    const DeviceBuffer scale(random_floats(cols, 4));
+    const DeviceBuffer shift(random_floats(cols, 5));
+    record("layernorm_v1_welford", rows, cols, 2, median_ms(cfg, [&] {
+             lab::layernorm_v1_welford(in.get(), out.get(), scale.get(), shift.get(), rows, cols, 1e-5f);
+           }));
   }
 }
 

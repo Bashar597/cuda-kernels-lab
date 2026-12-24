@@ -1,10 +1,11 @@
 // Correctness tests. Exit code 0 means every check passed.
 //
 // Small matrix multiplies are compared with a plain CPU triple loop, large ones
-// with cuBLAS. Softmax is compared with an FP64 CPU version.
+// with cuBLAS. Softmax and LayerNorm are compared with FP64 CPU versions.
 // Every output buffer has guard values on both sides to catch stray writes.
 #include "common.cuh"
 #include "cublas_ref.h"
+#include "layernorm.h"
 #include "sgemm.h"
 #include "softmax.h"
 
@@ -208,6 +209,58 @@ void test_softmax_all() {
   test_softmax("masked with -inf", masked, rows, 512);
 }
 
+// ------------------------------------------------------------------ LayerNorm
+
+std::vector<float> cpu_layernorm(const std::vector<float>& x, const std::vector<float>& scale,
+                                 const std::vector<float>& shift, int rows, int cols, double eps) {
+  std::vector<float> y(x.size());
+  for (int r = 0; r < rows; ++r) {
+    const float* in = x.data() + size_t(r) * cols;
+    double mean = 0.0;
+    for (int c = 0; c < cols; ++c) mean += in[c];
+    mean /= cols;
+    double var = 0.0;
+    for (int c = 0; c < cols; ++c) var += (in[c] - mean) * (in[c] - mean);
+    var /= cols;
+    for (int c = 0; c < cols; ++c) {
+      double v = (in[c] - mean) / std::sqrt(var + eps);
+      if (!scale.empty()) v = v * scale[c] + shift[c];
+      y[size_t(r) * cols + c] = float(v);
+    }
+  }
+  return y;
+}
+
+void test_layernorm(const std::string& label, const std::vector<float>& x, int rows, int cols, bool affine,
+                    double tol) {
+  const float eps = 1e-5f;
+  const std::vector<float> scale = affine ? random_floats(cols, 9, 0.5f, 2.0f) : std::vector<float>{};
+  const std::vector<float> shift = affine ? random_floats(cols, 10) : std::vector<float>{};
+  const std::vector<float> want = cpu_layernorm(x, scale, shift, rows, cols, eps);
+
+  const DeviceBuffer dx(x);
+  const DeviceBuffer dscale(affine ? scale : std::vector<float>{1.0f});
+  const DeviceBuffer dshift(affine ? shift : std::vector<float>{0.0f});
+  GuardedOutput out(x.size());
+  lab::layernorm_v1_welford(dx.get(), out.get(), affine ? dscale.get() : nullptr,
+                            affine ? dshift.get() : nullptr, rows, cols, eps);
+  compare("layernorm " + label, out, want, tol);
+}
+
+void test_layernorm_all() {
+  const int rows = 50;
+  for (int cols : {2, 7, 32, 33, 768, 1000, 8192}) {
+    const std::vector<float> x = random_floats(size_t(rows) * cols, 11, -3.0f, 3.0f);
+    test_layernorm("cols=" + std::to_string(cols), x, rows, cols, false, 1e-4);
+    test_layernorm("cols=" + std::to_string(cols) + " scale+shift", x, rows, cols, true, 1e-4);
+  }
+  // A mean far from zero: mean(x^2) - mean(x)^2 in FP32 would return noise here.
+  test_layernorm("mean near 10,000", random_floats(size_t(rows) * 768, 12, 9999.0f, 10001.0f), rows, 768, false,
+                 5e-3);
+  // A constant row has zero variance; eps keeps the division finite.
+  test_layernorm("constant rows", std::vector<float>(size_t(rows) * 768, 3.0f), rows, 768, false, 1e-4);
+}
+
 }  // namespace
 
 int main() {
@@ -223,6 +276,7 @@ int main() {
     for (const Shape& s : large) test_sgemm(cublas, s, false);
 
     test_softmax_all();
+    test_layernorm_all();
   } catch (const std::exception& e) {
     std::printf("[FAIL] stopped by an error: %s\n", e.what());
     return 1;
