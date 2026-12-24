@@ -14,6 +14,7 @@ using SgemmFn = void (*)(const float* A, const float* B, float* C, int M, int N,
                          cudaStream_t stream);
 
 void sgemm_v1_naive(const float*, const float*, float*, int M, int N, int K, cudaStream_t = 0);
+void sgemm_v2_coalesced(const float*, const float*, float*, int M, int N, int K, cudaStream_t = 0);
 
 struct SgemmVersion {
   const char* name;
