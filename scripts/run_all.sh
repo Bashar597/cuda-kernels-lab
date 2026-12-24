@@ -35,4 +35,7 @@ echo "== PyTorch extension (the build takes a few minutes)"
 python3 -m pip install -q --no-build-isolation .
 python3 -m pytest python/tests -v | tee results/pytest.txt
 
+echo "== Raw numbers"
+head -n 100 results/*.csv
+
 echo "== Done. Everything is in results/"
