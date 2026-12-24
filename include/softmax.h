@@ -11,6 +11,7 @@ namespace lab {
 using SoftmaxFn = void (*)(const float* in, float* out, int rows, int cols, cudaStream_t stream);
 
 void softmax_v1_three_pass(const float* in, float* out, int rows, int cols, cudaStream_t = 0);
+void softmax_v2_online(const float* in, float* out, int rows, int cols, cudaStream_t = 0);
 
 struct SoftmaxVersion {
   const char* name;
