@@ -7,6 +7,7 @@
 #include "common.cuh"
 #include "cublas_ref.h"
 #include "sgemm.h"
+#include "softmax.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -20,6 +21,8 @@
 namespace {
 
 using lab::DeviceBuffer;
+
+constexpr double kPeakBandwidthGBs = 320.0;  // T4 data sheet
 
 struct Settings {
   std::string out_dir = "results";
@@ -85,6 +88,41 @@ void bench_sgemm(const Settings& cfg) {
   }
 }
 
+// Softmax is limited by memory, so it is scored in GB/s.
+// The headline number counts each input float read once and each output float
+// written once. Counting v1's repeated reads as useful work would reward it for
+// being wasteful. The traffic column does include repeated reads.
+void bench_row_kernels(const Settings& cfg) {
+  std::ofstream csv = open_csv(cfg, "row_kernels.csv", "kernel,rows,cols,median_ms,gb_per_s,pct_of_peak,traffic_gb_per_s");
+  const size_t total = cfg.quick ? size_t(1) << 20 : size_t(1) << 25;
+  const DeviceBuffer in(random_floats(total, 3));
+  const DeviceBuffer out(total);
+
+  auto record = [&](const std::string& name, int rows, int cols, int row_reads, double ms) {
+    const double bytes = double(rows) * cols * sizeof(float);
+    const double gbs = 2.0 * bytes / (ms * 1e-3) / 1e9;
+    const double traffic = (row_reads + 1) * bytes / (ms * 1e-3) / 1e9;
+    std::printf("%-26s %7d x %-5d %9.3f ms %7.1f GB/s %5.1f%% of peak\n", name.c_str(), rows, cols, ms, gbs,
+                100.0 * gbs / kPeakBandwidthGBs);
+    csv << name << "," << rows << "," << cols << "," << ms << "," << gbs << "," << 100.0 * gbs / kPeakBandwidthGBs
+        << "," << traffic << std::endl;
+  };
+
+  // The practical ceiling: a plain copy on the GPU, one read and one write per float.
+  const double copy_ms = median_ms(cfg, [&] {
+    CUDA_CHECK(cudaMemcpyAsync(out.get(), in.get(), total * sizeof(float), cudaMemcpyDeviceToDevice, 0));
+  });
+  record("gpu_memcpy", 1, int(total), 1, copy_ms);
+
+  for (int cols : {128, 512, 2048, 8192}) {
+    const int rows = int(total / cols);
+    for (const lab::SoftmaxVersion& v : lab::softmax_versions()) {
+      record(std::string("softmax_") + v.name, rows, cols, v.row_reads,
+             median_ms(cfg, [&] { v.fn(in.get(), out.get(), rows, cols, 0); }));
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -100,6 +138,7 @@ int main(int argc, char** argv) {
   }
   try {
     bench_sgemm(cfg);
+    bench_row_kernels(cfg);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "benchmark stopped: %s\n", e.what());
     return 1;

@@ -1,11 +1,12 @@
 // Correctness tests. Exit code 0 means every check passed.
 //
 // Small matrix multiplies are compared with a plain CPU triple loop, large ones
-// with cuBLAS.
+// with cuBLAS. Softmax is compared with an FP64 CPU version.
 // Every output buffer has guard values on both sides to catch stray writes.
 #include "common.cuh"
 #include "cublas_ref.h"
 #include "sgemm.h"
+#include "softmax.h"
 
 #include <algorithm>
 #include <cmath>
@@ -160,6 +161,53 @@ void test_sgemm(lab::CublasRef& cublas, const Shape& s, bool against_cpu) {
   }
 }
 
+// -------------------------------------------------------------------- softmax
+
+std::vector<float> cpu_softmax(const std::vector<float>& x, int rows, int cols) {
+  std::vector<float> y(x.size());
+  for (int r = 0; r < rows; ++r) {
+    const float* in = x.data() + size_t(r) * cols;
+    const double m = *std::max_element(in, in + cols);
+    double sum = 0.0;
+    for (int c = 0; c < cols; ++c) sum += std::exp(in[c] - m);
+    for (int c = 0; c < cols; ++c) y[size_t(r) * cols + c] = float(std::exp(in[c] - m) / sum);
+  }
+  return y;
+}
+
+void test_softmax(const std::string& label, const std::vector<float>& x, int rows, int cols) {
+  const std::vector<float> want = cpu_softmax(x, rows, cols);
+  const DeviceBuffer dx(x);
+  for (const lab::SoftmaxVersion& v : lab::softmax_versions()) {
+    GuardedOutput out(x.size());
+    v.fn(dx.get(), out.get(), rows, cols, 0);
+    compare(std::string("softmax ") + v.name + " " + label, out, want, 1e-5);
+  }
+}
+
+void test_softmax_all() {
+  const int rows = 50;
+  for (int cols : {1, 7, 32, 33, 128, 1000, 4096, 8192}) {
+    test_softmax("cols=" + std::to_string(cols), random_floats(size_t(rows) * cols, 5, -5.0f, 5.0f), rows, cols);
+  }
+
+  // exp(1000) overflows FP32, so these rows break a softmax that skips the max.
+  test_softmax("values near 1000", random_floats(size_t(rows) * 512, 6, 990.0f, 1000.0f), rows, 512);
+  test_softmax("values near -1000", random_floats(size_t(rows) * 512, 7, -1000.0f, -990.0f), rows, 512);
+
+  // Rising values make the running max change at every step of v2.
+  std::vector<float> rising(size_t(rows) * 512);
+  for (size_t i = 0; i < rising.size(); ++i) rising[i] = 0.05f * float(i % 512);
+  test_softmax("rising values", rising, rows, 512);
+
+  // Attention masks set positions to -infinity; they must come out as exactly 0.
+  std::vector<float> masked = random_floats(size_t(rows) * 512, 8);
+  for (size_t i = 0; i < masked.size(); ++i) {
+    if (i % 512 >= 100 || i % 3 == 0) masked[i] = -std::numeric_limits<float>::infinity();
+  }
+  test_softmax("masked with -inf", masked, rows, 512);
+}
+
 }  // namespace
 
 int main() {
@@ -173,6 +221,8 @@ int main() {
     const std::vector<Shape> large = {{1000, 1000, 1000}, {513, 1025, 300}, {2048, 2048, 2048}};
     for (const Shape& s : small) test_sgemm(cublas, s, true);
     for (const Shape& s : large) test_sgemm(cublas, s, false);
+
+    test_softmax_all();
   } catch (const std::exception& e) {
     std::printf("[FAIL] stopped by an error: %s\n", e.what());
     return 1;
