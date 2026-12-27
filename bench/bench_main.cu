@@ -143,8 +143,10 @@ int main(int argc, char** argv) {
     }
   }
   try {
-    bench_sgemm(cfg);
+    // Row kernels first: the long matrix multiplies heat the GPU, which can
+    // lower its clock and make whatever runs after them look slower.
     bench_row_kernels(cfg);
+    bench_sgemm(cfg);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "benchmark stopped: %s\n", e.what());
     return 1;

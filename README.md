@@ -6,7 +6,7 @@ The core math of a transformer in plain CUDA C++: matrix multiply, softmax and L
 
 ## Results
 
-On a T4, the best version (v4b, 128x128 blocks) reaches **2,425 GFLOPS at 4096x4096, 61% of cuBLAS** and 39 times the naive version.
+On a T4, the best version (v4b, 128x128 blocks) reaches **2,609 GFLOPS at 4096x4096, 64% of cuBLAS** and 42 times the naive version.
 
 ![Matrix multiply throughput by version and size](results/sgemm_gflops.png)
 
@@ -16,7 +16,9 @@ On a T4, the best version (v4b, 128x128 blocks) reaches **2,425 GFLOPS at 4096x4
 
 All 119 correctness checks and 47 PyTorch tests passed on the same GPU. The full tables are in [results/SUMMARY.md](results/SUMMARY.md), and the machine is described in [results/env.txt](results/env.txt).
 
-The share of cuBLAS depends on the size. cuBLAS peaks at 5,992 GFLOPS at N=1024, where v4b reaches 43% of it, and drops to 4,000 at N=4096. The T4's 70 W power limit is a likely cause, but that is not confirmed.
+The share of cuBLAS depends on the size. cuBLAS peaks at 6,104 GFLOPS at N=1024, where v4b reaches 43% of it, and drops to 4,108 at N=4096. The T4's 70 W power limit is a likely cause. During this run `nvidia-smi` reported the power cap as active several times, with the clock down from 1,590 MHz to between 1,035 and 1,260 MHz, but the log doesn't show which kernel was running at the time.
+
+Expect speeds to move by several percent between runs. The same matrix multiply code reached 2,425 GFLOPS (61% of cuBLAS) the day before.
 
 ## Matrix multiply, step by step
 
@@ -37,9 +39,9 @@ Three settings at N=4096 and N=512:
 
 | Block | Patch | N=512 | N=4096 |
 |---|---|---|---|
-| 64x64x16 | 4x4 | **2,035** | 1,608 |
-| 64x64x16 | 8x8 | 1,469 | 1,770 |
-| 128x128x16 | 8x8 | 1,509 | **2,425** |
+| 64x64x16 | 4x4 | **2,063** | 1,768 |
+| 64x64x16 | 8x8 | 1,496 | 1,957 |
+| 128x128x16 | 8x8 | 1,539 | **2,609** |
 
 GFLOPS. On large matrices the block size matters most. A 128x128 block does 64 multiply-adds for each value it loads from global memory, and a 64x64 block does 32. On the smallest matrix the 4x4 patch wins.
 
@@ -51,7 +53,12 @@ These do little math per number, so memory speed is the limit and they are score
 - [Softmax v2](src/softmax/v2_online_warp.cu) finds the max and the sum in the same pass. When a larger value turns up, it rescales the sum so far. That leaves two reads per row.
 - [LayerNorm](src/layernorm/v1_welford.cu) uses Welford's method for the mean and variance in one pass. It stays accurate when the mean is large, where the usual sum-of-squares shortcut loses its digits in FP32.
 
-The online version was expected to win everywhere. It only wins on the longest rows: 117 against 101 GB/s at length 8192. At length 512 and below, v1 is faster by more than half. Counting its repeated reads, v1 moves 474 to 485 GB/s there, which is more than the T4's memory can deliver (320 GB/s), so those extra reads must come from cache and cost little. The online version pays for more math per value and gets nothing back until rows no longer fit in cache.
+The online version was expected to win everywhere. It wins clearly only on the longest rows: 129 against 103 GB/s at length 8192. At length 2048 and below the two are within 3% of each other. Counting its repeated reads, v1 moves 448 to 482 GB/s on rows of 512 and below, which is more than the T4's memory can deliver (320 GB/s), so those extra reads must come partly from cache and cost little. Reading less only pays off once rows get long.
+
+Two fixes got the online version this far:
+
+- **One exponential per value, with no branch.** The first version had an `if` with a different `expf` on each side. When threads in a warp disagree, the warp runs both sides. Both exponents equal `-|v - max|`, so one call covers both cases. Timed side by side, this was 5 to 23% faster, depending on the row length.
+- **A fairer benchmark.** These kernels used to be timed right after the large matrix multiplies. The first online version scored up to 28% lower there than when timed on its own, most likely because the GPU was hot and had lowered its clock. They now run first.
 
 In all three, one warp handles one row and its threads combine their partial results with warp shuffles.
 

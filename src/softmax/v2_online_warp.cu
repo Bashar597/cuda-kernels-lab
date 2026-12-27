@@ -33,14 +33,14 @@ __global__ void online_kernel(const float* in, float* out, int cols) {
   // position in attention) gives exp(-inf) = 0 and not exp(-inf + inf) = NaN.
   float m = -FLT_MAX;
   float s = 0.0f;
+  // A new max needs exp(m - v) and any other value needs exp(v - m). Both are
+  // exp(-|v - m|), so one exp covers both cases. With an if/else holding one
+  // exp each, a warp whose threads disagree runs both sides, one after the other.
   for (int i = lane; i < cols; i += kWarp) {
     const float v = x[i];
-    if (v > m) {
-      s = s * expf(m - v) + 1.0f;
-      m = v;
-    } else {
-      s += expf(v - m);
-    }
+    const float e = expf(-fabsf(v - m));
+    s = v > m ? s * e + 1.0f : s + e;
+    m = fmaxf(m, v);
   }
 
   for (int d = kWarp / 2; d > 0; d /= 2) {
