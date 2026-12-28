@@ -26,6 +26,20 @@ void check_input(const at::Tensor& t, const char* name) {
   TORCH_CHECK(t.numel() <= kMaxElements, name, " is too large: these kernels use 32-bit indices");
 }
 
+// Picks the faster v4b setting for an M x N result, from timings on a T4.
+//
+// 128x128 blocks load less data per multiply-add, so they win once there are
+// enough of them to keep the GPU's cores busy (a T4 has 40). A small result
+// makes too few, and a side shorter than 128 leaves part of every block idle.
+// Smaller blocks with 4x4 patches spread that work over more cores and threads.
+const char* pick_matmul_version(int64_t M, int64_t N) {
+  constexpr int64_t kBlock = 128;
+  constexpr int64_t kEnoughBlocks = 32;
+  const bool fills_blocks = M >= kBlock && N >= kBlock;
+  const bool enough_blocks = M * N >= kEnoughBlocks * kBlock * kBlock;
+  return fills_blocks && enough_blocks ? "v4b_b128x128x16_t8x8" : "v4b_b64x64x16_t4x4";
+}
+
 at::Tensor matmul(const at::Tensor& a, const at::Tensor& b, const std::string& version) {
   check_input(a, "a");
   check_input(b, "b");
@@ -35,9 +49,10 @@ at::Tensor matmul(const at::Tensor& a, const at::Tensor& b, const std::string& v
   const int64_t M = a.size(0), K = a.size(1), N = b.size(1);
   TORCH_CHECK(N == 0 || M <= kMaxElements / N, "the result is too large: these kernels use 32-bit indices");
 
+  const std::string name = version == "auto" ? pick_matmul_version(M, N) : version;
   lab::SgemmFn fn = nullptr;
   for (const lab::SgemmVersion& v : lab::sgemm_versions()) {
-    if (version == v.name) fn = v.fn;
+    if (name == v.name) fn = v.fn;
   }
   TORCH_CHECK(fn != nullptr, "unknown matmul version: ", version);
 

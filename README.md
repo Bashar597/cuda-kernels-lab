@@ -14,7 +14,7 @@ On a T4, the best version (v4b, 128x128 blocks) reaches **2,609 GFLOPS at 4096x4
 
 ![Softmax and LayerNorm bandwidth by row length](results/row_kernels_bandwidth.png)
 
-All 119 correctness checks and 47 PyTorch tests passed on the same GPU. The full tables are in [results/SUMMARY.md](results/SUMMARY.md), and the machine is described in [results/env.txt](results/env.txt).
+All 119 correctness checks and 51 PyTorch tests passed on the same GPU. The full tables are in [results/SUMMARY.md](results/SUMMARY.md), and the machine is described in [results/env.txt](results/env.txt).
 
 The share of cuBLAS depends on the size. cuBLAS peaks at 6,104 GFLOPS at N=1024, where v4b reaches 43% of it, and drops to 4,108 at N=4096. The T4's 70 W power limit is a likely cause. During this run `nvidia-smi` reported the power cap as active several times, with the clock down from 1,590 MHz to between 1,035 and 1,260 MHz, but the log doesn't show which kernel was running at the time.
 
@@ -92,6 +92,18 @@ c = labops.matmul(a, a)       # same result as torch.matmul(a, a)
 p = labops.softmax(a)         # over the last dimension
 y = labops.layernorm(a)
 ```
+
+By default, `labops.matmul` picks between two v4b settings by the size of the result. It uses the 128x128 block when the result fills at least 32 of those blocks and neither side is shorter than 128. Otherwise it uses the 64x64 block with the 4x4 patch. A small result makes too few large blocks to keep the T4's 40 cores busy.
+
+Measured through PyTorch on a T4, in GFLOPS:
+
+| N | 128 | 256 | 512 | 1024 | 2048 | 4096 |
+|---|---|---|---|---|---|---|
+| Fixed 64x64 block, 8x8 patch (the old default) | 62 | 284 | 912 | 2,121 | 2,160 | 2,061 |
+| Picked by size | 111 | 570 | 1,245 | 2,438 | 2,681 | 2,741 |
+| `torch.matmul` | 129 | 661 | 2,689 | 5,134 | 5,112 | 4,027 |
+
+The rule is simple, so it isn't always the best choice. For a 100x8192 result, the large block was 13% faster than the one it picks. Pass `version=` to choose a kernel yourself.
 
 ## How it is tested
 

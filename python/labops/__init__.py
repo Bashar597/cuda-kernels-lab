@@ -24,8 +24,12 @@ MATMUL_VERSIONS = (
 SOFTMAX_VERSIONS = ("v1_three_pass", "v2_online")
 
 
-def matmul(a, b, version="v4b_b64x64x16_t8x8"):
-    """Matrix product of two 2D tensors, like torch.matmul."""
+def matmul(a, b, version="auto"):
+    """Matrix product of two 2D tensors, like torch.matmul.
+
+    "auto" picks the faster v4b setting for the size of the result. Pass one of
+    MATMUL_VERSIONS to choose a kernel yourself.
+    """
     return torch.ops.labops.matmul(a, b, version)
 
 

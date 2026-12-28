@@ -18,7 +18,7 @@ def randn(*shape):
     return torch.randn(*shape, device="cuda")
 
 
-@pytest.mark.parametrize("version", labops.MATMUL_VERSIONS)
+@pytest.mark.parametrize("version", ("auto", *labops.MATMUL_VERSIONS))
 @pytest.mark.parametrize("m,k,n", [(1, 1, 1), (64, 64, 64), (100, 257, 33), (1000, 1000, 1000)])
 def test_matmul(version, m, k, n):
     a, b = randn(m, k), randn(k, n)
