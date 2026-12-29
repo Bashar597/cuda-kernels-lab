@@ -29,5 +29,8 @@ target_link_libraries(test_kernels PRIVATE labkernels CUDA::cublas)
 add_executable(bench bench/bench_main.cu)
 target_link_libraries(bench PRIVATE labkernels CUDA::cublas)
 
+add_executable(profile_kernels bench/profile_main.cu)
+target_link_libraries(profile_kernels PRIVATE labkernels)
+
 enable_testing()
 add_test(NAME kernels COMMAND test_kernels)

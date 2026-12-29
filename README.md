@@ -33,7 +33,7 @@ Each version computes the same thing, `C = A * B` in FP32, and changes one idea.
 
 ### What v4 costs: occupancy
 
-A T4 core (SM) runs up to 32 warps at once and has 65,536 registers to share between them. The compiler reports 121 registers per thread for the 8x8 patch, allocated as 128. That leaves room for 65,536 / 128 = 512 threads, or 16 warps: half the maximum. The 4x4 patch needs 72 registers, which allows 28 warps by the same sum, but it gets fewer multiply-adds out of each read.
+A T4 core (SM) runs up to 32 warps at once and has 65,536 registers to share between them. The compiler reports 121 registers per thread for the 8x8 patch, allocated as 128. That leaves room for 65,536 / 128 = 512 threads, or 16 warps: half the maximum. The 4x4 patch needs 72 registers, which allows 28 warps by the same sum. Its blocks hold 8 warps each, so only 3 whole blocks fit: 24 warps. It also gets fewer multiply-adds out of each read. The profiler agrees: it measured 15 active warps for the 8x8 patch and 23 for the 4x4 patch.
 
 Three settings at N=4096 and N=512:
 
@@ -53,7 +53,7 @@ These do little math per number, so memory speed is the limit and they are score
 - [Softmax v2](src/softmax/v2_online_warp.cu) finds the max and the sum in the same pass. When a larger value turns up, it rescales the sum so far. That leaves two reads per row.
 - [LayerNorm](src/layernorm/v1_welford.cu) uses Welford's method for the mean and variance in one pass. It stays accurate when the mean is large, where the usual sum-of-squares shortcut loses its digits in FP32.
 
-The online version was expected to win everywhere. It wins clearly only on the longest rows: 129 against 103 GB/s at length 8192. At length 2048 and below the two are within 3% of each other. Counting its repeated reads, v1 moves 448 to 482 GB/s on rows of 512 and below, which is more than the T4's memory can deliver (320 GB/s), so those extra reads must come partly from cache and cost little. Reading less only pays off once rows get long.
+The online version was expected to win everywhere. It wins clearly only on the longest rows: 129 against 103 GB/s at length 8192. At length 2048 and below the two are within 3% of each other. Counting its repeated reads, v1 moves 448 to 482 GB/s on rows of 512 and below, which is more than the T4's memory can deliver (320 GB/s), so those extra reads must come partly from cache and cost little. The [profiler](#what-the-profiler-shows) confirms it. Reading less only pays off once rows get long.
 
 Two fixes got the online version this far:
 
@@ -61,6 +61,27 @@ Two fixes got the online version this far:
 - **A fairer benchmark.** These kernels used to be timed right after the large matrix multiplies. The first online version scored up to 28% lower there than when timed on its own, most likely because the GPU was hot and had lowered its clock. They now run first.
 
 In all three, one warp handles one row and its threads combine their partial results with warp shuffles.
+
+## What the profiler shows
+
+NVIDIA's Nsight Compute reads the GPU's hardware counters while a kernel runs. These are single launches on a T4 at N=2048. The full table is in [results/profile.csv](results/profile.csv), and [scripts/profile.py](scripts/profile.py) makes it.
+
+| Version | Time, ms | Read from GPU memory, MB | Used part of each 32-byte read | Shared-memory loads, millions |
+|---|---|---|---|---|
+| v1 naive | 280.4 | 2,228 | 12.5% | 0 |
+| v2 coalesced | 22.2 | 1,653 | 82.5% | 0 |
+| v3 shared-memory tiles | 16.5 | 1,589 | 100% | 336 |
+| v4b, block 64x64, patch 8x8 | 5.8 | 480 | 90% | 17 |
+| v4b, block 128x128, patch 8x8 | 4.8 | 210 | 82.5% | 17 |
+
+- **Coalescing:** v1 uses 4 bytes of every 32-byte piece it fetches. v2 runs exactly as many instructions and is 13 times faster, only because neighboring threads want neighboring data.
+- **Register tiles:** v4b runs 20 times fewer shared-memory load instructions than v3. Reusing each value 8 times gives part of that. The rest most likely comes from the compiler merging neighboring reads into wide ones.
+- **Bigger blocks:** going from 64x64 to 128x128 cuts the data read from GPU memory by more than half.
+- **What limits v4b now:** not memory. It uses 15% of the memory bandwidth, so further gains would have to come from the math side.
+- **Softmax and LayerNorm:** both use 72 to 82% of the memory bandwidth, so they are memory-bound.
+- **Why three-pass softmax keeps up on short rows:** at length 512 it reads 164 MB from GPU memory for a 134 MB input, not three times the input. The repeats come from cache. At length 8192 it reads 510 MB, against 360 MB for the online version.
+
+The fast matrix multiplies run quicker here than in the benchmark (4.8 against 5.9 ms for the best one), while v1 takes the same time in both. The benchmark repeats each kernel back to back, so this fits the power limit described under [Results](#results).
 
 ## Run it
 
@@ -74,6 +95,12 @@ In all three, one warp handles one row and its threads combine their partial res
 
 ```bash
 bash scripts/run_all.sh
+```
+
+To profile the kernels, with Nsight Compute (`ncu`) on the path:
+
+```bash
+python scripts/profile.py
 ```
 
 The build targets the T4. For another GPU, run the CMake step yourself with `-DCMAKE_CUDA_ARCHITECTURES=native`.
